@@ -208,7 +208,9 @@ end
 
 local function genTemplate(img, spr, o, pGrid, pCorner, pOutline, pTint)
   local tw, th = o.tileW, o.tileH
-  local ox, oy = o.offX or 0, o.offY or 0
+  -- 4x4 atlas 整体居中(画布正中);offX/offY 仅作微调
+  local ox = math.floor((spr.width  - 4*tw) / 2) + (o.offX or 0)
+  local oy = math.floor((spr.height - 4*th) / 2) + (o.offY or 0)
   local inset = math.max(math.floor(math.min(tw, th)/8), 2)
   local dotR  = math.max(math.floor(math.min(tw, th)/10), 1)
   for col = 0, 3 do
@@ -236,24 +238,23 @@ local function genTemplate(img, spr, o, pGrid, pCorner, pOutline, pTint)
   end
 end
 
--- 等距菱形版:每格一个菱形,4 个顶点=上/右/左/下,按 TMD_CELL_ISO 标实角
+-- 等距菱形版:16 个瓦片【等距无缝拼成一个居中的大菱形】,瓦片辅助线在大菱形内部
+--   4x4 等距块:atlas(col,row) 放到等距坐标 (col-row, col+row),相邻菱形共享边 → 无缝、无"空隙菱形"
+--   大菱形顶/右/下/左四个顶点恰好贴画布边(画布 = 4·单格宽 × 4·单格高,如 256×128)
 local function genTemplateIso(img, spr, o, pGrid, pCorner, pOutline, pTint)
   local tw, th = o.tileW, o.tileH
-  local ox, oy = o.offX or 0, o.offY or 0
+  local hw, hh = tw/2, th/2
   local dotR = math.max(math.floor(math.min(tw, th) / 12), 1)
-  local gc = o.gridColor
-  local pCell = toPixel(spr, Color{ r=gc.red, g=gc.green, b=gc.blue, a=85 })
+  local ox = math.floor(spr.width  / 2)      + (o.offX or 0)  -- 大菱形中心 x(水平居中)
+  local oy = math.floor(spr.height / 2 - 3*hh) + (o.offY or 0) -- 让顶/底顶点贴画布上下沿
   for col = 0, 3 do
     for row = 0, 3 do
-      local x0, y0 = ox + col*tw, oy + row*th
-      -- 方形单元格框(淡色)→ 把 16 个瓦片格框出来,不和"空隙菱形"混淆
-      line(img, x0, y0, x0+tw, y0, pCell); line(img, x0, y0+th, x0+tw, y0+th, pCell)
-      line(img, x0, y0, x0, y0+th, pCell); line(img, x0+tw, y0, x0+tw, y0+th, pCell)
-      local cx, cy = x0 + tw/2, y0 + th/2
-      local Tx,Ty = x0+tw/2, y0          -- 上
-      local Rx,Ry = x0+tw,   y0+th/2     -- 右
-      local Bx,By = x0+tw/2, y0+th       -- 下
-      local Lx,Ly = x0,      y0+th/2     -- 左
+      local cx = ox + (col - row) * hw
+      local cy = oy + (col + row) * hh
+      local Tx,Ty = cx,      cy - hh     -- 上顶点
+      local Rx,Ry = cx + hw, cy          -- 右顶点
+      local Bx,By = cx,      cy + hh      -- 下顶点
+      local Lx,Ly = cx - hw, cy          -- 左顶点
       local mTRx,mTRy = (Tx+Rx)/2,(Ty+Ry)/2   -- 上右边中点
       local mRBx,mRBy = (Rx+Bx)/2,(Ry+By)/2
       local mBLx,mBLy = (Bx+Lx)/2,(By+Ly)/2
@@ -377,8 +378,11 @@ function DualGridGuides_Run(plugin)
   local dlg = Dialog{ title = "双网格参考线" }
   local function setVis(ids, v) for _, id in ipairs(ids) do pcall(function() dlg:modify{ id=id, visible=v } end) end end
   local function relayout()
+    -- 记住当前左上角:切换类型会改变高度,Aseprite 默认会重新居中→窗口"跳到顶部",这里钉住
+    local ok, b = pcall(function() return dlg.bounds end)
     local isT = string.find(dlg.data.type, "模板") ~= nil
     setVis(guideIds, not isT); setVis(tmplIds, isT)
+    if ok and b then pcall(function() dlg.bounds = Rectangle(b.x, b.y, dlg.bounds.width, dlg.bounds.height) end) end
   end
 
   dlg:combobox{ id="type", label="类型", option=pick(s,"type",TYPES[1]), options=TYPES, onchange=relayout }
