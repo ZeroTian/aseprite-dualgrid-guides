@@ -334,7 +334,7 @@ function init(plugin)
   plugin:newCommand{
     id      = "DualGridGuides",
     title   = "双网格参考线…",
-    group   = "sprite_view",
+    group   = "file_scripts", -- 出现在 File ▸ Scripts 菜单(官方有效 group)
     onclick = DualGridGuides_Run,
     onenabled = function() return app.sprite ~= nil end,
   }
