@@ -286,12 +286,18 @@ function DualGridGuides_Run()
   dlg:number{ id = "offY",  label = "偏移 Y",       text = "0", decimals = 0 }
 
   dlg:separator{ text = "参考线" }
-  dlg:check{ id = "dualGrid",    text = "半格偏移网格 (dual-grid 核心)", selected = true }
-  dlg:check{ id = "centerCross", text = "每格中心十字线",                selected = true }
-  dlg:check{ id = "diagonals",   text = "对角斜线 / 菱形长轴",           selected = true }
-  dlg:check{ id = "cornerArcs",  text = "转角圆弧 (圆润无缝连接, 正交)",  selected = true }
-  dlg:check{ id = "midTicks",    text = "边中点刻度",                    selected = true }
-  dlg:check{ id = "dash",        text = "偏移网格用虚线(更易区分)",     selected = true }
+  -- 让每个勾选框各占一行(否则会全部横向堆在一行,把窗口撑得超宽)
+  dlg:check{ id = "dualGrid",    text = "半格偏移网格 (dual-grid)", selected = true }
+  dlg:newrow()
+  dlg:check{ id = "centerCross", text = "中心十字线",              selected = true }
+  dlg:newrow()
+  dlg:check{ id = "diagonals",   text = "对角斜线 / 菱形长轴",      selected = true }
+  dlg:newrow()
+  dlg:check{ id = "cornerArcs",  text = "转角圆弧 (正交)",          selected = true }
+  dlg:newrow()
+  dlg:check{ id = "midTicks",    text = "边中点刻度",              selected = true }
+  dlg:newrow()
+  dlg:check{ id = "dash",        text = "偏移网格用虚线",          selected = true }
 
   dlg:separator{ text = "外观" }
   dlg:color{ id = "mainColor",   label = "主网格",     color = Color{ r = 230, g = 60,  b = 60,  a = 255 } }
