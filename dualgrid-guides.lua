@@ -56,6 +56,31 @@ local function fillRect(img, x0, y0, x1, y1, pv)
   end
 end
 
+-- 二次贝塞尔曲线(control 在 (cx,cy)):用来画菱形上的圆润边界
+local function qbez(img, x0, y0, cx, cy, x1, y1, pv)
+  local steps = math.max(math.floor((math.abs(x1 - x0) + math.abs(y1 - y0))), 16)
+  for i = 0, steps do
+    local t = i / steps; local u = 1 - t
+    plot(img, u*u*x0 + 2*u*t*cx + t*t*x1, u*u*y0 + 2*u*t*cy + t*t*y1, pv)
+  end
+end
+
+-- 填充凸四边形(按顺序给 4 个顶点);用于等距菱形里实角的"风筝形"区域底色
+local function fillConvexQuad(img, x1,y1, x2,y2, x3,y3, x4,y4, pv)
+  local minx = math.floor(math.min(x1,x2,x3,x4)); local maxx = math.ceil(math.max(x1,x2,x3,x4))
+  local miny = math.floor(math.min(y1,y2,y3,y4)); local maxy = math.ceil(math.max(y1,y2,y3,y4))
+  local function side(ax,ay,bx,by,px,py) return (bx-ax)*(py-ay) - (by-ay)*(px-ax) end
+  for py = miny, maxy do
+    for px = minx, maxx do
+      local s1 = side(x1,y1,x2,y2,px,py); local s2 = side(x2,y2,x3,y3,px,py)
+      local s3 = side(x3,y3,x4,y4,px,py); local s4 = side(x4,y4,x1,y1,px,py)
+      if (s1>=0 and s2>=0 and s3>=0 and s4>=0) or (s1<=0 and s2<=0 and s3<=0 and s4<=0) then
+        plot(img, px, py, pv)
+      end
+    end
+  end
+end
+
 local function toPixel(spr, c)
   local mode = spr.colorMode
   if mode == ColorMode.RGB then return app.pixelColor.rgba(c.red, c.green, c.blue, c.alpha)
@@ -75,11 +100,14 @@ local TMD_MASK_TO_COORD = {
   [0]={0,3},[1]={3,3},[2]={0,2},[3]={1,2},[4]={0,0},[5]={3,2},[6]={2,3},[7]={3,1},
   [8]={1,3},[9]={0,1},[10]={1,0},[11]={2,2},[12]={3,0},[13]={2,0},[14]={1,1},[15]={2,1},
 }
-local TMD_CELL = {}
+local TMD_CELL = {}        -- 正方形:位 1=左上 2=右上 4=左下 8=右下
+local TMD_CELL_ISO = {}    -- 等距:位 1=上 2=右 4=左 8=下(顺序取自 ISOMETRIC neighborhood)
 for mask = 0, 15 do
   local cd = TMD_MASK_TO_COORD[mask]
   TMD_CELL[cd[1]] = TMD_CELL[cd[1]] or {}
   TMD_CELL[cd[1]][cd[2]] = { tl=(mask&1)~=0, tr=(mask&2)~=0, bl=(mask&4)~=0, br=(mask&8)~=0 }
+  TMD_CELL_ISO[cd[1]] = TMD_CELL_ISO[cd[1]] or {}
+  TMD_CELL_ISO[cd[1]][cd[2]] = { top=(mask&1)~=0, right=(mask&2)~=0, left=(mask&4)~=0, bottom=(mask&8)~=0 }
 end
 
 ----------------------------------------------------------------------
@@ -213,6 +241,55 @@ local function genTemplate(img, spr, o, pGrid, pCorner, pOutline, pTint)
   end
 end
 
+-- 等距菱形版:每格一个菱形,4 个顶点=上/右/左/下,按 TMD_CELL_ISO 标实角
+local function genTemplateIso(img, spr, o, pGrid, pCorner, pOutline, pTint)
+  local tw, th = o.tileW, o.tileH
+  local ox, oy = o.offX or 0, o.offY or 0
+  local dotR = math.max(math.floor(math.min(tw, th) / 12), 1)
+  for col = 0, 3 do
+    for row = 0, 3 do
+      local x0, y0 = ox + col*tw, oy + row*th
+      local cx, cy = x0 + tw/2, y0 + th/2
+      local Tx,Ty = x0+tw/2, y0          -- 上
+      local Rx,Ry = x0+tw,   y0+th/2     -- 右
+      local Bx,By = x0+tw/2, y0+th       -- 下
+      local Lx,Ly = x0,      y0+th/2     -- 左
+      local mTRx,mTRy = (Tx+Rx)/2,(Ty+Ry)/2   -- 上右边中点
+      local mRBx,mRBy = (Rx+Bx)/2,(Ry+By)/2
+      local mBLx,mBLy = (Bx+Lx)/2,(By+Ly)/2
+      local mLTx,mLTy = (Lx+Tx)/2,(Ly+Ty)/2
+      local cell = TMD_CELL_ISO[col][row]
+      local t_,r_,b_,l_ = cell.top, cell.right, cell.bottom, cell.left
+
+      if o.tint and pTint then   -- 实角的风筝形区域底色
+        if t_ then fillConvexQuad(img, Tx,Ty, mTRx,mTRy, cx,cy, mLTx,mLTy, pTint) end
+        if r_ then fillConvexQuad(img, Rx,Ry, mRBx,mRBy, cx,cy, mTRx,mTRy, pTint) end
+        if b_ then fillConvexQuad(img, Bx,By, mBLx,mBLy, cx,cy, mRBx,mRBy, pTint) end
+        if l_ then fillConvexQuad(img, Lx,Ly, mLTx,mLTy, cx,cy, mBLx,mBLy, pTint) end
+      end
+      if o.round then            -- 圆润边界:与两邻顶点都不同的顶点处画贝塞尔
+        if (t_~=r_) and (t_~=l_) then qbez(img, mLTx,mLTy, Tx,Ty, mTRx,mTRy, pOutline) end
+        if (r_~=t_) and (r_~=b_) then qbez(img, mTRx,mTRy, Rx,Ry, mRBx,mRBy, pOutline) end
+        if (b_~=r_) and (b_~=l_) then qbez(img, mRBx,mRBy, Bx,By, mBLx,mBLy, pOutline) end
+        if (l_~=b_) and (l_~=t_) then qbez(img, mBLx,mBLy, Lx,Ly, mLTx,mLTy, pOutline) end
+        local n = (t_ and 1 or 0)+(r_ and 1 or 0)+(b_ and 1 or 0)+(l_ and 1 or 0)
+        if n == 2 then           -- 整边实:连两条"活动边"中点
+          if (t_ and r_) or (b_ and l_) then line(img, mLTx,mLTy, mRBx,mRBy, pOutline)
+          elseif (r_ and b_) or (l_ and t_) then line(img, mTRx,mTRy, mBLx,mBLy, pOutline) end
+        end
+      end
+      if o.dots then
+        local function dot(px,py) fillRect(img, px-dotR, py-dotR, px+dotR, py+dotR, pCorner) end
+        if t_ then dot(Tx,Ty) end; if r_ then dot(Rx,Ry) end
+        if b_ then dot(Bx,By) end; if l_ then dot(Lx,Ly) end
+      end
+      -- 菱形轮廓(最后画,压最上)
+      line(img, Tx,Ty, Rx,Ry, pGrid); line(img, Rx,Ry, Bx,By, pGrid)
+      line(img, Bx,By, Lx,Ly, pGrid); line(img, Lx,Ly, Tx,Ty, pGrid)
+    end
+  end
+end
+
 ----------------------------------------------------------------------
 -- 公共:新建/重画 Guides 图层(layerPos: "bottom"|"top";不抢占当前图层)
 ----------------------------------------------------------------------
@@ -261,7 +338,8 @@ function DualGridTemplate_Generate(o)
     local pOutline = toPixel(spr, o.outlineColor)
     local tc = o.cornerColor
     local pTint = toPixel(spr, Color{ r=tc.red, g=tc.green, b=tc.blue, a=60 })
-    genTemplate(img, spr, o, pGrid, pCorner, pOutline, pTint)
+    if o.shape == "iso" then genTemplateIso(img, spr, o, pGrid, pCorner, pOutline, pTint)
+    else genTemplate(img, spr, o, pGrid, pCorner, pOutline, pTint) end
   end, o.layerPos)
 end
 
@@ -294,7 +372,7 @@ function DualGridGuides_Run(plugin)
   local TYPES = { "正交网格 (Orthogonal)", "等距网格 (Isometric)", "TileMapDual 16格模板" }
   local guideIds = { "dualGrid","dash","centerCross","diagonals","cornerArcs","midTicks",
                      "sepLines","sepLook1","mainColor","dualColor","detailColor" }
-  local tmplIds  = { "dots","round","tint","sepTmpl","sepLook2","gridColor","cornerColor","outlineColor" }
+  local tmplIds  = { "shape","dots","round","tint","sepTmpl","sepLook2","gridColor","cornerColor","outlineColor" }
 
   local dlg = Dialog{ title = "双网格参考线" }
   local function setVis(ids, v) for _, id in ipairs(ids) do pcall(function() dlg:modify{ id=id, visible=v } end) end end
@@ -330,6 +408,8 @@ function DualGridGuides_Run(plugin)
   dlg:color{ id="detailColor", label="基础线",   color=arr2color(pick(s,"detailColor", {255,220,60,255})) }
 
   dlg:separator{ id="sepTmpl", text="TileMapDual 模板" }
+  dlg:combobox{ id="shape", label="瓦片形状", option=pick(s,"shape","正方形 (单格 NxN)"),
+    options={ "正方形 (单格 NxN)", "等距菱形 (单格 2:1, 如 64x32)" } }
   dlg:check{ id="dots",  text="标记每格的实心角",     selected=pick(s,"dots",true) }
   dlg:newrow()
   dlg:check{ id="round", text="圆润连接轮廓",         selected=pick(s,"round",true) }
@@ -359,7 +439,7 @@ function DualGridGuides_Run(plugin)
     dualGrid=d.dualGrid, dash=d.dash, centerCross=d.centerCross, diagonals=d.diagonals,
     cornerArcs=d.cornerArcs, midTicks=d.midTicks,
     mainColor=color2arr(d.mainColor), dualColor=color2arr(d.dualColor), detailColor=color2arr(d.detailColor),
-    dots=d.dots, round=d.round, tint=d.tint,
+    shape=d.shape, dots=d.dots, round=d.round, tint=d.tint,
     gridColor=color2arr(d.gridColor), cornerColor=color2arr(d.cornerColor), outlineColor=color2arr(d.outlineColor),
     opacity=d.opacity,
   }
@@ -367,6 +447,7 @@ function DualGridGuides_Run(plugin)
   if isT then
     DualGridTemplate_Generate{
       tileW=tw, tileH=th, offX=d.offX, offY=d.offY, layerPos=layerPos,
+      shape = string.find(d.shape, "等距") and "iso" or "square",
       dots=d.dots, round=d.round, tint=d.tint,
       gridColor=d.gridColor, cornerColor=d.cornerColor, outlineColor=d.outlineColor, opacity=d.opacity,
     }
