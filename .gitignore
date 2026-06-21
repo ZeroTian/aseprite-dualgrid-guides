@@ -1,0 +1,10 @@
+# 构建产物
+*.aseprite-extension
+
+# 测试/临时图
+_test_*.png
+*.tmp
+
+# 系统
+.DS_Store
+Thumbs.db
