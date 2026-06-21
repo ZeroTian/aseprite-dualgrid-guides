@@ -241,9 +241,14 @@ local function genTemplateIso(img, spr, o, pGrid, pCorner, pOutline, pTint)
   local tw, th = o.tileW, o.tileH
   local ox, oy = o.offX or 0, o.offY or 0
   local dotR = math.max(math.floor(math.min(tw, th) / 12), 1)
+  local gc = o.gridColor
+  local pCell = toPixel(spr, Color{ r=gc.red, g=gc.green, b=gc.blue, a=85 })
   for col = 0, 3 do
     for row = 0, 3 do
       local x0, y0 = ox + col*tw, oy + row*th
+      -- 方形单元格框(淡色)→ 把 16 个瓦片格框出来,不和"空隙菱形"混淆
+      line(img, x0, y0, x0+tw, y0, pCell); line(img, x0, y0+th, x0+tw, y0+th, pCell)
+      line(img, x0, y0, x0, y0+th, pCell); line(img, x0+tw, y0, x0+tw, y0+th, pCell)
       local cx, cy = x0 + tw/2, y0 + th/2
       local Tx,Ty = x0+tw/2, y0          -- 上
       local Rx,Ry = x0+tw,   y0+th/2     -- 右
@@ -411,7 +416,7 @@ function DualGridGuides_Run(plugin)
   dlg:newrow()
   dlg:check{ id="round", text="圆润连接轮廓",         selected=pick(s,"round",true) }
   dlg:newrow()
-  dlg:check{ id="tint",  text="实角区域底色(半透明)", selected=pick(s,"tint",false) }
+  dlg:check{ id="tint",  text="实角区域底色(半透明)", selected=pick(s,"tint",true) }
   dlg:separator{ id="sepLook2", text="颜色 (模板)" }
   dlg:color{ id="gridColor",    label="格线",     color=arr2color(pick(s,"gridColor",    {120,120,140,255})) }
   dlg:color{ id="cornerColor",  label="实角",     color=arr2color(pick(s,"cornerColor",  {90,200,120,255})) }
