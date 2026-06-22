@@ -65,6 +65,11 @@ local function qbez(img, x0, y0, cx, cy, x1, y1, pv)
   end
 end
 
+-- 圆弧:从 m1 到 m2 的圆润曲线,曲线中点正好【经过 toward 点】(即朝 toward 凸起)
+local function qarc(img, m1x, m1y, m2x, m2y, tox, toy, pv)
+  qbez(img, m1x, m1y, 2*tox - (m1x + m2x)/2, 2*toy - (m1y + m2y)/2, m2x, m2y, pv)
+end
+
 -- 填充凸四边形(按顺序给 4 个顶点);用于等距菱形里实角的"风筝形"区域底色
 local function fillConvexQuad(img, x1,y1, x2,y2, x3,y3, x4,y4, pv)
   local minx = math.floor(math.min(x1,x2,x3,x4)); local maxx = math.ceil(math.max(x1,x2,x3,x4))
@@ -273,11 +278,28 @@ local function genTemplateIso(img, spr, o, pGrid, pCorner, pOutline, pTint)
         if b_ then fillConvexQuad(img, Bx,By, mBLx,mBLy, cx,cy, mRBx,mRBy, pTint) end
         if l_ then fillConvexQuad(img, Lx,Ly, mLTx,mLTy, cx,cy, mBLx,mBLy, pTint) end
       end
-      if o.round then            -- 瓦片边界(dual-grid):把格分成上/右/下/左四象限,相邻象限状态不同→画"中心→边中点"直线
-        if t_ ~= r_ then line(img, cx,cy, mTRx,mTRy, pOutline) end   -- 上|右 象限之间
-        if r_ ~= b_ then line(img, cx,cy, mRBx,mRBy, pOutline) end   -- 右|下
-        if b_ ~= l_ then line(img, cx,cy, mBLx,mBLy, pOutline) end   -- 下|左
-        if l_ ~= t_ then line(img, cx,cy, mLTx,mLTy, pOutline) end   -- 左|上
+      if o.round then            -- 圆润边界(视频那种):孤立实角→朝中心凸的圆弧;孤立空角→把缺口磨圆;相邻→直线海岸;对角→两块各自圆润
+        local n = (t_ and 1 or 0)+(r_ and 1 or 0)+(b_ and 1 or 0)+(l_ and 1 or 0)
+        if n == 1 then             -- 单实角:圆弧朝中心凸(四格相邻时拼成一个圆)
+          if t_ then qarc(img, mLTx,mLTy, mTRx,mTRy, cx,cy, pOutline) end
+          if r_ then qarc(img, mTRx,mTRy, mRBx,mRBy, cx,cy, pOutline) end
+          if b_ then qarc(img, mRBx,mRBy, mBLx,mBLy, cx,cy, pOutline) end
+          if l_ then qarc(img, mBLx,mBLy, mLTx,mLTy, cx,cy, pOutline) end
+        elseif n == 3 then         -- 单空角:圆弧朝该顶点凸(把空缺口磨圆,实角连成一片)
+          if not t_ then qarc(img, mLTx,mLTy, mTRx,mTRy, Tx,Ty, pOutline) end
+          if not r_ then qarc(img, mTRx,mTRy, mRBx,mRBy, Rx,Ry, pOutline) end
+          if not b_ then qarc(img, mRBx,mRBy, mBLx,mBLy, Bx,By, pOutline) end
+          if not l_ then qarc(img, mBLx,mBLy, mLTx,mLTy, Lx,Ly, pOutline) end
+        elseif n == 2 then
+          if (t_ and r_) or (b_ and l_) then line(img, mLTx,mLTy, mRBx,mRBy, pOutline)      -- 相邻实角→直线海岸
+          elseif (r_ and b_) or (l_ and t_) then line(img, mTRx,mTRy, mBLx,mBLy, pOutline)
+          else                     -- 对角(鞍形):两个实角各自朝中心凸,分成两块
+            if t_ then qarc(img, mLTx,mLTy, mTRx,mTRy, cx,cy, pOutline) end
+            if b_ then qarc(img, mRBx,mRBy, mBLx,mBLy, cx,cy, pOutline) end
+            if r_ then qarc(img, mTRx,mTRy, mRBx,mRBy, cx,cy, pOutline) end
+            if l_ then qarc(img, mBLx,mBLy, mLTx,mLTy, cx,cy, pOutline) end
+          end
+        end
       end
       if o.dots then
         local function dot(px,py) fillRect(img, px-dotR, py-dotR, px+dotR, py+dotR, pCorner) end
@@ -376,16 +398,18 @@ function DualGridGuides_Run(plugin)
   local tmplIds  = { "shape","dots","round","tint","sepTmpl","sepLook2","gridColor","cornerColor","outlineColor" }
 
   local dlg = Dialog{ title = "双网格参考线" }
+  local built = false   -- 弹窗显示后才置 true;build 阶段不要动 bounds(那时 bounds 是空的会把窗推到左上角)
   local function setVis(ids, v) for _, id in ipairs(ids) do pcall(function() dlg:modify{ id=id, visible=v } end) end end
   local function relayout()
-    -- 切换类型会改变高度;保持对话框【中心点不变】→ 视觉上重新居中,不会跳到屏幕顶部
-    local ok, b = pcall(function() return dlg.bounds end)
+    -- 切换类型会改变高度;保持对话框【中心点不变】→ 视觉上重新居中,不跳到屏幕顶部
+    local oldb = nil
+    if built then local ok, b = pcall(function() return dlg.bounds end); if ok then oldb = b end end
     local isT = string.find(dlg.data.type, "模板") ~= nil
     setVis(guideIds, not isT); setVis(tmplIds, isT)
-    if ok and b and b.width > 0 then
+    if oldb and oldb.width and oldb.width > 0 then
       pcall(function()
         local nb = dlg.bounds
-        local ccx, ccy = b.x + b.width/2, b.y + b.height/2
+        local ccx, ccy = oldb.x + oldb.width/2, oldb.y + oldb.height/2
         dlg.bounds = Rectangle(math.floor(ccx - nb.width/2), math.floor(ccy - nb.height/2), nb.width, nb.height)
       end)
     end
@@ -422,7 +446,7 @@ function DualGridGuides_Run(plugin)
     options={ "正方形 (单格 NxN)", "等距菱形 (单格 2:1, 如 64x32)" } }
   dlg:check{ id="dots",  text="标记每格的实心角",     selected=pick(s,"dots",true) }
   dlg:newrow()
-  dlg:check{ id="round", text="瓦片边界线 (dual-grid)", selected=pick(s,"round",true) }
+  dlg:check{ id="round", text="圆润边界 (圆弧,视频那种)", selected=pick(s,"round",true) }
   dlg:newrow()
   dlg:check{ id="tint",  text="实角区域底色(半透明)", selected=pick(s,"tint",true) }
   dlg:separator{ id="sepLook2", text="颜色 (模板)" }
@@ -436,7 +460,8 @@ function DualGridGuides_Run(plugin)
   dlg:button{ id="ok", text="生成 Generate", focus=true }
   dlg:button{ id="cancel", text="取消" }
 
-  relayout()
+  relayout()        -- build 阶段:只切可见性,不动位置
+  built = true      -- 之后(切换类型)才允许保持中心重定位
   dlg:show{ wait=true }
   if not dlg.data.ok then return end
   local d = dlg.data
