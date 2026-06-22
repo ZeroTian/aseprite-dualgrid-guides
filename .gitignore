@@ -3,6 +3,7 @@
 
 # 测试/临时图
 _test_*.png
+_zoom_*.png
 *.tmp
 
 # 系统

@@ -3,7 +3,8 @@
 -- 一个命令(File ▸ Scripts ▸ 双网格参考线…),面板里用「类型」切换:
 --   · 正交网格 (Orthogonal)  —— 通用 dual-grid 网格 + 基础线
 --   · 等距网格 (Isometric)   —— 视频里那种斜视角双网格(主网格+半格偏移)
---   · TileMapDual 16格模板    —— 给 Godot TileMapDual 画 16 格 tileset 的实角/圆润参考
+--   · TileMapDual 瓦片模板    —— 正方形=给 Godot TileMapDual 画 16 格 tileset;
+--                                等距=连贯地形「圆+切线」手绘参考(逆向自视频参考图)
 --
 -- 参考线画在独立的 "Guides 参考线" 图层上;可选放到最底层,且生成后不抢占当前图层。
 -- 配置用 plugin.preferences 持久化,下次打开沿用。
@@ -266,68 +267,91 @@ local function genTemplate(img, spr, o, pGrid, pCorner, pOutline, pTint)
   end
 end
 
--- 等距菱形版:16 个瓦片【等距无缝拼成一个居中的大菱形】,瓦片辅助线在大菱形内部
---   4x4 等距块:atlas(col,row) 放到等距坐标 (col-row, col+row),相邻菱形共享边 → 无缝、无"空隙菱形"
---   大菱形顶/右/下/左四个顶点恰好贴画布边(画布 = 4·单格宽 × 4·单格高,如 256×128)
+-- 等距「圆 + 切线」连贯地形参考(逆向自视频"最终敲定圆润的连接方式")—— 构造/方法视图:
+--   每个"地"格 → 一个内切等距圆(椭圆 rx∶ry = tw∶th);相邻"地"格 → 两条外公切线桥接成胶囊。
+--   每个圆 + 每条切线都看得见(像视频教学帧);孤立=单圆,连片=圆+切线的胶囊。作手绘描线参考。
+local function isoLandSet(N)
+  -- 一份示意地形(教学排布):两条不同朝向的直链(演示胶囊)+ 三个孤立格(演示单圆);按 N 居中。
+  -- 只用"直链"(不摆拐角 / 2×2)→ 构造视图里相邻切线天然共线、不交叉 overshoot,无需裁线即干净
+  local cx, cy = math.floor((N - 1) / 2), math.floor((N - 1) / 2)
+  local rel = {
+    { -1, -1 }, { 0, -1 }, { 1, -1 }, -- 横向 3 连(iso a+,屏幕↘)→ 长胶囊
+    { -1, 1 }, { -1, 2 },             -- 纵向 2 连(iso b+,屏幕↙)→ 短胶囊
+    { 2, 0 }, { 1, 2 }, { -2, 0 },    -- 三个孤立格 → 单圆
+  }
+  local set = {}
+  for _, p in ipairs(rel) do
+    local a, b = cx + p[1], cy + p[2]
+    if a >= 0 and b >= 0 and a < N and b < N then set[a .. "," .. b] = true end
+  end
+  return set
+end
+
 local function genTemplateIso(img, spr, o, pGrid, pCorner, pOutline, pTint)
   local tw, th = o.tileW, o.tileH
-  local hw, hh = tw/2, th/2
-  local dotR = math.max(math.floor(math.min(tw, th) / 12), 1)
-  local ox = math.floor(spr.width  / 2)      + (o.offX or 0)  -- 大菱形中心 x(水平居中)
-  local oy = math.floor(spr.height / 2 - 3*hh) + (o.offY or 0) -- 让顶/底顶点贴画布上下沿
-  for col = 0, 3 do
-    for row = 0, 3 do
-      local cx = ox + (col - row) * hw
-      local cy = oy + (col + row) * hh
-      local Tx,Ty = cx,      cy - hh     -- 上顶点
-      local Rx,Ry = cx + hw, cy          -- 右顶点
-      local Bx,By = cx,      cy + hh      -- 下顶点
-      local Lx,Ly = cx - hw, cy          -- 左顶点
-      local mTRx,mTRy = (Tx+Rx)/2,(Ty+Ry)/2   -- 上右边中点
-      local mRBx,mRBy = (Rx+Bx)/2,(Ry+By)/2
-      local mBLx,mBLy = (Bx+Lx)/2,(By+Ly)/2
-      local mLTx,mLTy = (Lx+Tx)/2,(Ly+Ty)/2
-      local cell = TMD_CELL_ISO[col][row]
-      local t_,r_,b_,l_ = cell.top, cell.right, cell.bottom, cell.left
+  local hw, hh = tw / 2, th / 2
+  -- 内切等距圆,半径取得略小于"半菱形"→ 相邻圆之间留出缝,由切线桥接(避免圆挤在一起穿插)
+  local rx = math.max(tw * 0.31, 3)
+  local ry = math.max(th * 0.31, 2)
+  local N  = math.max(3, math.floor(math.min(spr.width / tw, spr.height / th)))
+  local ox = math.floor(spr.width / 2) + (o.offX or 0)
+  local oy = math.floor(spr.height / 2 - (N - 1) * hh) + (o.offY or 0)
+  local function C(a, b) return ox + (a - b) * hw, oy + (a + b) * hh end
+  local land = isoLandSet(N)
+  local function isLand(a, b) return land[a .. "," .. b] == true end
 
-      if o.tint and pTint then   -- 实角的风筝形区域底色
-        if t_ then fillConvexQuad(img, Tx,Ty, mTRx,mTRy, cx,cy, mLTx,mLTy, pTint) end
-        if r_ then fillConvexQuad(img, Rx,Ry, mRBx,mRBy, cx,cy, mTRx,mTRy, pTint) end
-        if b_ then fillConvexQuad(img, Bx,By, mBLx,mBLy, cx,cy, mRBx,mRBy, pTint) end
-        if l_ then fillConvexQuad(img, Lx,Ly, mLTx,mLTy, cx,cy, mBLx,mBLy, pTint) end
+  -- ① 淡网格(整片 N×N 菱形,垫底当参考)
+  for a = 0, N - 1 do for b = 0, N - 1 do
+    local cx, cy = C(a, b)
+    line(img, cx, cy - hh, cx + hw, cy, pGrid); line(img, cx + hw, cy, cx, cy + hh, pGrid)
+    line(img, cx, cy + hh, cx - hw, cy, pGrid); line(img, cx - hw, cy, cx, cy - hh, pGrid)
+  end end
+
+  if not o.round then return end   -- 不勾"圆润边界" = 只留淡网格
+
+  -- 收集圆心 + 相邻桥(外公切线四边形)。示意地形是"直链 + 孤立"(无拐角)→ 相邻桥的
+  -- 切线天然共线、不交叉,构造视图(每个圆 + 切线都可见)无需裁线即干净
+  local cells, bridges = {}, {}
+  for a = 0, N - 1 do for b = 0, N - 1 do if isLand(a, b) then
+    local x1, y1 = C(a, b); cells[#cells + 1] = { x1, y1 }
+    for _, d in ipairs({ { 1, 0 }, { 0, 1 } }) do   -- 只朝 右/下 连一次,避免重复
+      if isLand(a + d[1], b + d[2]) then
+        local x2, y2 = C(a + d[1], b + d[2])
+        local dx, dy = x2 - x1, y2 - y1; local L = math.sqrt(dx * dx + dy * dy)
+        local ux, uy = -dy / L, dx / L                            -- 垂直单位向量
+        local rp = 1 / math.sqrt((ux / rx) ^ 2 + (uy / ry) ^ 2)   -- 椭圆沿该垂向的半径
+        bridges[#bridges + 1] = {
+          x1 + rp * ux, y1 + rp * uy, x2 + rp * ux, y2 + rp * uy,  -- 外切线 A(+ 侧)
+          x2 - rp * ux, y2 - rp * uy, x1 - rp * ux, y1 - rp * uy,  -- 外切线 B(− 侧)
+        }
       end
-      if o.round then            -- 圆润边界:过两边中点且经过格心 C 的圆弧;相邻实角→直线海岸;对角(鞍形)→两弧在 C 相吻
-        local n = (t_ and 1 or 0)+(r_ and 1 or 0)+(b_ and 1 or 0)+(l_ and 1 or 0)
-        if n == 1 then             -- 单实角:圆弧磨圆该实角(四格相邻拼成一个圆)
-          if t_ then arc3(img, mLTx,mLTy, mTRx,mTRy, cx,cy, pOutline) end
-          if r_ then arc3(img, mTRx,mTRy, mRBx,mRBy, cx,cy, pOutline) end
-          if b_ then arc3(img, mRBx,mRBy, mBLx,mBLy, cx,cy, pOutline) end
-          if l_ then arc3(img, mBLx,mBLy, mLTx,mLTy, cx,cy, pOutline) end
-        elseif n == 3 then         -- 单空角:圆弧磨圆该空缺(实角连成一片)
-          if not t_ then arc3(img, mLTx,mLTy, mTRx,mTRy, cx,cy, pOutline) end
-          if not r_ then arc3(img, mTRx,mTRy, mRBx,mRBy, cx,cy, pOutline) end
-          if not b_ then arc3(img, mRBx,mRBy, mBLx,mBLy, cx,cy, pOutline) end
-          if not l_ then arc3(img, mBLx,mBLy, mLTx,mLTy, cx,cy, pOutline) end
-        elseif n == 2 then
-          if (t_ and r_) or (b_ and l_) then line(img, mLTx,mLTy, mRBx,mRBy, pOutline)      -- 相邻实角→直线海岸
-          elseif (r_ and b_) or (l_ and t_) then line(img, mTRx,mTRy, mBLx,mBLy, pOutline)
-          else                     -- 对角(鞍形):两个实角各自圆弧,在格心 C 相吻、分成两块
-            if t_ then arc3(img, mLTx,mLTy, mTRx,mTRy, cx,cy, pOutline) end
-            if b_ then arc3(img, mRBx,mRBy, mBLx,mBLy, cx,cy, pOutline) end
-            if r_ then arc3(img, mTRx,mTRy, mRBx,mRBy, cx,cy, pOutline) end
-            if l_ then arc3(img, mBLx,mBLy, mLTx,mLTy, cx,cy, pOutline) end
-          end
+    end
+  end end end
+
+  -- ② 胶囊底色(可选 tint):椭圆逐行 + 桥四边形;填充是并集,永远干净、不外溢菱形
+  if o.tint and pTint then
+    for _, c in ipairs(cells) do
+      for yy = -math.ceil(ry), math.ceil(ry) do
+        local t = 1 - (yy / ry) ^ 2
+        if t >= 0 then
+          local half = rx * math.sqrt(t)
+          line(img, c[1] - half, c[2] + yy, c[1] + half, c[2] + yy, pTint)
         end
       end
-      if o.dots then
-        local function dot(px,py) fillRect(img, px-dotR, py-dotR, px+dotR, py+dotR, pCorner) end
-        if t_ then dot(Tx,Ty) end; if r_ then dot(Rx,Ry) end
-        if b_ then dot(Bx,By) end; if l_ then dot(Lx,Ly) end
-      end
-      -- 菱形轮廓(最后画,压最上)
-      line(img, Tx,Ty, Rx,Ry, pGrid); line(img, Rx,Ry, Bx,By, pGrid)
-      line(img, Bx,By, Lx,Ly, pGrid); line(img, Lx,Ly, Tx,Ty, pGrid)
     end
+    for _, q in ipairs(bridges) do
+      fillConvexQuad(img, q[1], q[2], q[3], q[4], q[5], q[6], q[7], q[8], pTint)
+    end
+  end
+
+  -- ③ 切线桥(连接色 pCorner;两条外公切线 —— 直链上与相邻桥共线,连成胶囊直边)
+  for _, q in ipairs(bridges) do
+    line(img, q[1], q[2], q[3], q[4], pCorner)
+    line(img, q[5], q[6], q[7], q[8], pCorner)
+  end
+  -- ④ 每个"地"格一个完整等距圆(轮廓色 pOutline,压最上 → 每个圆清晰可辨,如参考帧)
+  for _, c in ipairs(cells) do
+    earc(img, c[1], c[2], rx, ry, 0, 360, pOutline)
   end
 end
 
