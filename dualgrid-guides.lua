@@ -46,15 +46,22 @@ local function earc(img, cx, cy, rx, ry, a0, a1, pv)
   end
 end
 
--- 以顶点 V 为圆心、过相邻两边中点 m1/m2 的【真圆弧】(走朝向格心那侧的劣弧→凸出来)
--- 半径 = V 到边中点距离;四个相邻格的同心弧正好拼成一个完整的圆(视频里的丝滑圆)
-local function vertexArc(img, vx, vy, m1x, m1y, m2x, m2y, pv)
-  local r = math.sqrt((m1x - vx)^2 + (m1y - vy)^2)
-  local a1 = math.deg(math.atan(m1y - vy, m1x - vx))
-  local a2 = math.deg(math.atan(m2y - vy, m2x - vx))
-  while a2 - a1 >  180 do a2 = a2 - 360 end   -- 取劣弧(短弧),即凸向格心那段
-  while a2 - a1 < -180 do a2 = a2 + 360 end
-  earc(img, vx, vy, r, r, a1, a2, pv)
+-- 过 m1,m2 两点、且【经过 p 点】的真圆弧(三点定圆)。用于圆润边界:
+-- 让弧最深处恰好落在格心 C → 孤立格近似圆、鞍形两弧在 C 相吻(不交叉成"眼睛")、相邻格在边中点处接得上
+local function arc3(img, ax, ay, bx, by, px, py, pv)
+  local d = 2*(ax*(by-py) + bx*(py-ay) + px*(ay-by))
+  if math.abs(d) < 1e-6 then line(img, ax, ay, bx, by, pv); return end   -- 三点共线→直线
+  local a2 = ax*ax+ay*ay; local b2 = bx*bx+by*by; local p2 = px*px+py*py
+  local ux = (a2*(by-py) + b2*(py-ay) + p2*(ay-by)) / d   -- 外心
+  local uy = (a2*(px-bx) + b2*(ax-px) + p2*(bx-ax)) / d
+  local r  = math.sqrt((ax-ux)^2 + (ay-uy)^2)
+  local angA = math.deg(math.atan(ay-uy, ax-ux))
+  local angB = math.deg(math.atan(by-uy, bx-ux))
+  local angP = math.deg(math.atan(py-uy, px-ux))
+  local function norm(x) while x<0 do x=x+360 end; while x>=360 do x=x-360 end; return x end
+  local dB = norm(angB - angA); local dP = norm(angP - angA)   -- 选经过 p 那个方向扫描
+  if dP <= dB then earc(img, ux,uy, r,r, angA, angA+dB, pv)
+  else earc(img, ux,uy, r,r, angA, angA+dB-360, pv) end
 end
 
 local function plus(img, cx, cy, half, pv)
@@ -289,26 +296,26 @@ local function genTemplateIso(img, spr, o, pGrid, pCorner, pOutline, pTint)
         if b_ then fillConvexQuad(img, Bx,By, mBLx,mBLy, cx,cy, mRBx,mRBy, pTint) end
         if l_ then fillConvexQuad(img, Lx,Ly, mLTx,mLTy, cx,cy, mBLx,mBLy, pTint) end
       end
-      if o.round then            -- 圆润边界(视频那种):以孤立角顶点为圆心画真圆弧;相邻→直线海岸;对角→两块各自圆润
+      if o.round then            -- 圆润边界:过两边中点且经过格心 C 的圆弧;相邻实角→直线海岸;对角(鞍形)→两弧在 C 相吻
         local n = (t_ and 1 or 0)+(r_ and 1 or 0)+(b_ and 1 or 0)+(l_ and 1 or 0)
-        if n == 1 then             -- 单实角:绕该实角顶点的圆弧(四格相邻拼成一个圆)
-          if t_ then vertexArc(img, Tx,Ty, mLTx,mLTy, mTRx,mTRy, pOutline) end
-          if r_ then vertexArc(img, Rx,Ry, mTRx,mTRy, mRBx,mRBy, pOutline) end
-          if b_ then vertexArc(img, Bx,By, mRBx,mRBy, mBLx,mBLy, pOutline) end
-          if l_ then vertexArc(img, Lx,Ly, mBLx,mBLy, mLTx,mLTy, pOutline) end
-        elseif n == 3 then         -- 单空角:绕该空角顶点的圆弧(把空缺磨圆,实角连成一片)
-          if not t_ then vertexArc(img, Tx,Ty, mLTx,mLTy, mTRx,mTRy, pOutline) end
-          if not r_ then vertexArc(img, Rx,Ry, mTRx,mTRy, mRBx,mRBy, pOutline) end
-          if not b_ then vertexArc(img, Bx,By, mRBx,mRBy, mBLx,mBLy, pOutline) end
-          if not l_ then vertexArc(img, Lx,Ly, mBLx,mBLy, mLTx,mLTy, pOutline) end
+        if n == 1 then             -- 单实角:圆弧磨圆该实角(四格相邻拼成一个圆)
+          if t_ then arc3(img, mLTx,mLTy, mTRx,mTRy, cx,cy, pOutline) end
+          if r_ then arc3(img, mTRx,mTRy, mRBx,mRBy, cx,cy, pOutline) end
+          if b_ then arc3(img, mRBx,mRBy, mBLx,mBLy, cx,cy, pOutline) end
+          if l_ then arc3(img, mBLx,mBLy, mLTx,mLTy, cx,cy, pOutline) end
+        elseif n == 3 then         -- 单空角:圆弧磨圆该空缺(实角连成一片)
+          if not t_ then arc3(img, mLTx,mLTy, mTRx,mTRy, cx,cy, pOutline) end
+          if not r_ then arc3(img, mTRx,mTRy, mRBx,mRBy, cx,cy, pOutline) end
+          if not b_ then arc3(img, mRBx,mRBy, mBLx,mBLy, cx,cy, pOutline) end
+          if not l_ then arc3(img, mBLx,mBLy, mLTx,mLTy, cx,cy, pOutline) end
         elseif n == 2 then
           if (t_ and r_) or (b_ and l_) then line(img, mLTx,mLTy, mRBx,mRBy, pOutline)      -- 相邻实角→直线海岸
           elseif (r_ and b_) or (l_ and t_) then line(img, mTRx,mTRy, mBLx,mBLy, pOutline)
-          else                     -- 对角(鞍形):两个实角各自绕顶点圆弧,分成两块
-            if t_ then vertexArc(img, Tx,Ty, mLTx,mLTy, mTRx,mTRy, pOutline) end
-            if b_ then vertexArc(img, Bx,By, mRBx,mRBy, mBLx,mBLy, pOutline) end
-            if r_ then vertexArc(img, Rx,Ry, mTRx,mTRy, mRBx,mRBy, pOutline) end
-            if l_ then vertexArc(img, Lx,Ly, mBLx,mBLy, mLTx,mLTy, pOutline) end
+          else                     -- 对角(鞍形):两个实角各自圆弧,在格心 C 相吻、分成两块
+            if t_ then arc3(img, mLTx,mLTy, mTRx,mTRy, cx,cy, pOutline) end
+            if b_ then arc3(img, mRBx,mRBy, mBLx,mBLy, cx,cy, pOutline) end
+            if r_ then arc3(img, mTRx,mTRy, mRBx,mRBy, cx,cy, pOutline) end
+            if l_ then arc3(img, mBLx,mBLy, mLTx,mLTy, cx,cy, pOutline) end
           end
         end
       end
