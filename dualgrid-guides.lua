@@ -151,39 +151,44 @@ local function genOrtho(img, spr, o, pMain, pDual, pDetail)
 end
 
 ----------------------------------------------------------------------
--- 等距大地图:整体是一个 N×N 的大菱形(像视频),用来直接在上面手绘地形/河流
---   主网格 = 菱形格的两族斜线;偏移网格 = 连接各格中心(dual-grid)
+-- 通用网格:等距菱形,铺满整个画布(a+b 偶=主网格,奇=偏移网格落在主菱形中心)— v1.3 画法
 ----------------------------------------------------------------------
-local function genIsoMap(img, spr, o, pMain, pDual, pDetail)
+local function genIso(img, spr, o, pMain, pDual, pDetail)
+  local W, H = spr.width, spr.height
   local tw, th = o.tileW, o.tileH
+  local ox, oy = o.offX or 0, o.offY or 0
   local hw, hh = tw/2, th/2
-  -- 格数:0 = 自适应,取能放进画布的最大 N×N 菱形
-  local N = (o.mapN and o.mapN > 0) and o.mapN
-    or math.max(1, math.floor(math.min(spr.width / tw, spr.height / th)))
-  local ox = math.floor(spr.width / 2) + (o.offX or 0)   -- 大菱形顶角 x(水平居中)
-  local oy = (o.offY or 0)                                 -- 顶角 y
-  local function G(i, j) return ox + (i - j) * hw, oy + (i + j) * hh end
+  local function P(a, b) return ox + a*hw, oy + b*hh end
+  local aMin = math.floor(-ox/hw) - 2; local aMax = math.ceil((W-ox)/hw) + 2
+  local bMin = math.floor(-oy/hh) - 2; local bMax = math.ceil((H-oy)/hh) + 2
 
-  -- 主网格:两族斜线,围出 N×N 的大菱形
-  for i = 0, N do local x0,y0 = G(i,0); local x1,y1 = G(i,N); line(img, x0,y0, x1,y1, pMain) end
-  for j = 0, N do local x0,y0 = G(0,j); local x1,y1 = G(N,j); line(img, x0,y0, x1,y1, pMain) end
-
-  -- 偏移网格:连接相邻格的中心(半格偏移 = dual-grid)
-  if o.dualGrid then
-    local dsh = o.dash and 2 or nil
-    for i = 0, N-1 do
-      for j = 0, N-1 do
-        local mx, my = ox + (i - j) * hw, oy + (i + j + 1) * hh
-        if i + 1 < N then line(img, mx,my, mx + hw, my + hh, pDual, dsh) end
-        if j + 1 < N then line(img, mx,my, mx - hw, my + hh, pDual, dsh) end
+  for b = bMin, bMax do
+    for a = aMin, aMax do
+      local odd = ((a + b) % 2 ~= 0)
+      if (not odd) or o.dualGrid then
+        local col = odd and pDual or pMain
+        local dsh = (odd and o.dash) and 2 or nil
+        local x, y = P(a, b)
+        local x1, y1 = P(a+1, b+1); local x2, y2 = P(a-1, b+1)
+        line(img, x, y, x1, y1, col, dsh); line(img, x, y, x2, y2, col, dsh)
+        if o.midTicks then
+          plot(img, (x+x1)/2, (y+y1)/2, pDetail); plot(img, (x+x2)/2, (y+y2)/2, pDetail)
+        end
       end
     end
   end
-
-  -- 各格中心点
-  if o.centerCross then
-    for i = 0, N-1 do
-      for j = 0, N-1 do plot(img, ox + (i - j) * hw, oy + (i + j + 1) * hh, pDetail) end
+  if o.centerCross or o.diagonals then
+    for b = bMin, bMax do
+      for a = aMin, aMax do
+        if (a + b) % 2 == 0 then
+          local tx, ty = P(a, b); local cx, cy = P(a, b+1)
+          if o.centerCross then plus(img, cx, cy, math.min(tw, th)/6 + 1, pDetail) end
+          if o.diagonals then
+            local bxx, byy = P(a, b+2); local lxx, lyy = P(a-1, b+1); local rxx, ryy = P(a+1, b+1)
+            line(img, tx, ty, bxx, byy, pDetail); line(img, lxx, lyy, rxx, ryy, pDetail)
+          end
+        end
+      end
     end
   end
 end
@@ -321,7 +326,7 @@ function DualGridGuides_Generate(o)
     local pMain   = toPixel(spr, o.mainColor)
     local pDual   = toPixel(spr, o.dualColor)
     local pDetail = toPixel(spr, o.detailColor)
-    if o.gridMode == "iso" then genIsoMap(img, spr, o, pMain, pDual, pDetail)
+    if o.gridMode == "iso" then genIso(img, spr, o, pMain, pDual, pDetail)
     else genOrtho(img, spr, o, pMain, pDual, pDetail) end
   end, o.layerPos)
 end
@@ -365,8 +370,8 @@ function DualGridGuides_Run(plugin)
   local grid = spr.gridBounds
   local defT = grid.width > 0 and grid.width or 32
 
-  local TYPES = { "正交网格 (Orthogonal)", "等距网格 (大菱形地图)", "TileMapDual 瓦片模板" }
-  local guideIds = { "dualGrid","dash","centerCross","diagonals","cornerArcs","midTicks","mapN",
+  local TYPES = { "正交网格 (Orthogonal)", "等距网格 (铺满画布)", "TileMapDual 瓦片模板" }
+  local guideIds = { "dualGrid","dash","centerCross","diagonals","cornerArcs","midTicks",
                      "sepLines","sepLook1","mainColor","dualColor","detailColor" }
   local tmplIds  = { "shape","dots","round","tint","sepTmpl","sepLook2","gridColor","cornerColor","outlineColor" }
 
@@ -407,8 +412,6 @@ function DualGridGuides_Run(plugin)
   dlg:check{ id="cornerArcs",  text="转角圆弧 (正交)",        selected=pick(s,"cornerArcs",false) }
   dlg:newrow()
   dlg:check{ id="midTicks",    text="边中点刻度",            selected=pick(s,"midTicks",false) }
-  dlg:newrow()
-  dlg:number{ id="mapN", label="等距地图格数(0自适应)", text=tostring(pick(s,"mapN",0)), decimals=0 }
   dlg:separator{ id="sepLook1", text="颜色 (网格模式)" }
   dlg:color{ id="mainColor",   label="主网格",   color=arr2color(pick(s,"mainColor",   {230,60,60,255})) }
   dlg:color{ id="dualColor",   label="偏移网格", color=arr2color(pick(s,"dualColor",   {60,190,255,255})) }
@@ -444,7 +447,7 @@ function DualGridGuides_Run(plugin)
   st.panel = {
     type=d.type, tileW=tw, tileH=th, offX=d.offX, offY=d.offY, layerPos=d.layerPos,
     dualGrid=d.dualGrid, dash=d.dash, centerCross=d.centerCross, diagonals=d.diagonals,
-    cornerArcs=d.cornerArcs, midTicks=d.midTicks, mapN=d.mapN,
+    cornerArcs=d.cornerArcs, midTicks=d.midTicks,
     mainColor=color2arr(d.mainColor), dualColor=color2arr(d.dualColor), detailColor=color2arr(d.detailColor),
     shape=d.shape, dots=d.dots, round=d.round, tint=d.tint,
     gridColor=color2arr(d.gridColor), cornerColor=color2arr(d.cornerColor), outlineColor=color2arr(d.outlineColor),
@@ -463,7 +466,7 @@ function DualGridGuides_Run(plugin)
       gridMode = string.find(d.type, "等距") and "iso" or "ortho",
       tileW=tw, tileH=th, offX=d.offX, offY=d.offY, layerPos=layerPos,
       dualGrid=d.dualGrid, dash=d.dash, centerCross=d.centerCross, diagonals=d.diagonals,
-      cornerArcs=d.cornerArcs, midTicks=d.midTicks, mapN=d.mapN,
+      cornerArcs=d.cornerArcs, midTicks=d.midTicks,
       mainColor=d.mainColor, dualColor=d.dualColor, detailColor=d.detailColor, opacity=d.opacity,
     }
   end
