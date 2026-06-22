@@ -39,11 +39,22 @@ local function line(img, x0, y0, x1, y1, pv, dash)
 end
 
 local function earc(img, cx, cy, rx, ry, a0, a1, pv)
-  local steps = math.max(math.floor(math.max(rx, ry) * 4), 12)
+  local steps = math.max(math.floor(math.max(rx, ry) * 4), 24)
   for i = 0, steps do
     local a = math.rad(a0 + (a1 - a0) * i / steps)
     plot(img, cx + rx * math.cos(a), cy + ry * math.sin(a), pv)
   end
+end
+
+-- 以顶点 V 为圆心、过相邻两边中点 m1/m2 的【真圆弧】(走朝向格心那侧的劣弧→凸出来)
+-- 半径 = V 到边中点距离;四个相邻格的同心弧正好拼成一个完整的圆(视频里的丝滑圆)
+local function vertexArc(img, vx, vy, m1x, m1y, m2x, m2y, pv)
+  local r = math.sqrt((m1x - vx)^2 + (m1y - vy)^2)
+  local a1 = math.deg(math.atan(m1y - vy, m1x - vx))
+  local a2 = math.deg(math.atan(m2y - vy, m2x - vx))
+  while a2 - a1 >  180 do a2 = a2 - 360 end   -- 取劣弧(短弧),即凸向格心那段
+  while a2 - a1 < -180 do a2 = a2 + 360 end
+  earc(img, vx, vy, r, r, a1, a2, pv)
 end
 
 local function plus(img, cx, cy, half, pv)
@@ -278,26 +289,26 @@ local function genTemplateIso(img, spr, o, pGrid, pCorner, pOutline, pTint)
         if b_ then fillConvexQuad(img, Bx,By, mBLx,mBLy, cx,cy, mRBx,mRBy, pTint) end
         if l_ then fillConvexQuad(img, Lx,Ly, mLTx,mLTy, cx,cy, mBLx,mBLy, pTint) end
       end
-      if o.round then            -- 圆润边界(视频那种):孤立实角→朝中心凸的圆弧;孤立空角→把缺口磨圆;相邻→直线海岸;对角→两块各自圆润
+      if o.round then            -- 圆润边界(视频那种):以孤立角顶点为圆心画真圆弧;相邻→直线海岸;对角→两块各自圆润
         local n = (t_ and 1 or 0)+(r_ and 1 or 0)+(b_ and 1 or 0)+(l_ and 1 or 0)
-        if n == 1 then             -- 单实角:圆弧朝中心凸(四格相邻时拼成一个圆)
-          if t_ then qarc(img, mLTx,mLTy, mTRx,mTRy, cx,cy, pOutline) end
-          if r_ then qarc(img, mTRx,mTRy, mRBx,mRBy, cx,cy, pOutline) end
-          if b_ then qarc(img, mRBx,mRBy, mBLx,mBLy, cx,cy, pOutline) end
-          if l_ then qarc(img, mBLx,mBLy, mLTx,mLTy, cx,cy, pOutline) end
-        elseif n == 3 then         -- 单空角:圆弧朝该顶点凸(把空缺口磨圆,实角连成一片)
-          if not t_ then qarc(img, mLTx,mLTy, mTRx,mTRy, Tx,Ty, pOutline) end
-          if not r_ then qarc(img, mTRx,mTRy, mRBx,mRBy, Rx,Ry, pOutline) end
-          if not b_ then qarc(img, mRBx,mRBy, mBLx,mBLy, Bx,By, pOutline) end
-          if not l_ then qarc(img, mBLx,mBLy, mLTx,mLTy, Lx,Ly, pOutline) end
+        if n == 1 then             -- 单实角:绕该实角顶点的圆弧(四格相邻拼成一个圆)
+          if t_ then vertexArc(img, Tx,Ty, mLTx,mLTy, mTRx,mTRy, pOutline) end
+          if r_ then vertexArc(img, Rx,Ry, mTRx,mTRy, mRBx,mRBy, pOutline) end
+          if b_ then vertexArc(img, Bx,By, mRBx,mRBy, mBLx,mBLy, pOutline) end
+          if l_ then vertexArc(img, Lx,Ly, mBLx,mBLy, mLTx,mLTy, pOutline) end
+        elseif n == 3 then         -- 单空角:绕该空角顶点的圆弧(把空缺磨圆,实角连成一片)
+          if not t_ then vertexArc(img, Tx,Ty, mLTx,mLTy, mTRx,mTRy, pOutline) end
+          if not r_ then vertexArc(img, Rx,Ry, mTRx,mTRy, mRBx,mRBy, pOutline) end
+          if not b_ then vertexArc(img, Bx,By, mRBx,mRBy, mBLx,mBLy, pOutline) end
+          if not l_ then vertexArc(img, Lx,Ly, mBLx,mBLy, mLTx,mLTy, pOutline) end
         elseif n == 2 then
           if (t_ and r_) or (b_ and l_) then line(img, mLTx,mLTy, mRBx,mRBy, pOutline)      -- 相邻实角→直线海岸
           elseif (r_ and b_) or (l_ and t_) then line(img, mTRx,mTRy, mBLx,mBLy, pOutline)
-          else                     -- 对角(鞍形):两个实角各自朝中心凸,分成两块
-            if t_ then qarc(img, mLTx,mLTy, mTRx,mTRy, cx,cy, pOutline) end
-            if b_ then qarc(img, mRBx,mRBy, mBLx,mBLy, cx,cy, pOutline) end
-            if r_ then qarc(img, mTRx,mTRy, mRBx,mRBy, cx,cy, pOutline) end
-            if l_ then qarc(img, mBLx,mBLy, mLTx,mLTy, cx,cy, pOutline) end
+          else                     -- 对角(鞍形):两个实角各自绕顶点圆弧,分成两块
+            if t_ then vertexArc(img, Tx,Ty, mLTx,mLTy, mTRx,mTRy, pOutline) end
+            if b_ then vertexArc(img, Bx,By, mRBx,mRBy, mBLx,mBLy, pOutline) end
+            if r_ then vertexArc(img, Rx,Ry, mTRx,mTRy, mRBx,mRBy, pOutline) end
+            if l_ then vertexArc(img, Lx,Ly, mBLx,mBLy, mLTx,mLTy, pOutline) end
           end
         end
       end
