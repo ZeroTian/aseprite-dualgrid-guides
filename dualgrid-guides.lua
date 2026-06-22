@@ -268,16 +268,11 @@ local function genTemplateIso(img, spr, o, pGrid, pCorner, pOutline, pTint)
         if b_ then fillConvexQuad(img, Bx,By, mBLx,mBLy, cx,cy, mRBx,mRBy, pTint) end
         if l_ then fillConvexQuad(img, Lx,Ly, mLTx,mLTy, cx,cy, mBLx,mBLy, pTint) end
       end
-      if o.round then            -- 圆润边界:与两邻顶点都不同的顶点处画贝塞尔
-        if (t_~=r_) and (t_~=l_) then qbez(img, mLTx,mLTy, Tx,Ty, mTRx,mTRy, pOutline) end
-        if (r_~=t_) and (r_~=b_) then qbez(img, mTRx,mTRy, Rx,Ry, mRBx,mRBy, pOutline) end
-        if (b_~=r_) and (b_~=l_) then qbez(img, mRBx,mRBy, Bx,By, mBLx,mBLy, pOutline) end
-        if (l_~=b_) and (l_~=t_) then qbez(img, mBLx,mBLy, Lx,Ly, mLTx,mLTy, pOutline) end
-        local n = (t_ and 1 or 0)+(r_ and 1 or 0)+(b_ and 1 or 0)+(l_ and 1 or 0)
-        if n == 2 then           -- 整边实:连两条"活动边"中点
-          if (t_ and r_) or (b_ and l_) then line(img, mLTx,mLTy, mRBx,mRBy, pOutline)
-          elseif (r_ and b_) or (l_ and t_) then line(img, mTRx,mTRy, mBLx,mBLy, pOutline) end
-        end
+      if o.round then            -- 瓦片边界(dual-grid):把格分成上/右/下/左四象限,相邻象限状态不同→画"中心→边中点"直线
+        if t_ ~= r_ then line(img, cx,cy, mTRx,mTRy, pOutline) end   -- 上|右 象限之间
+        if r_ ~= b_ then line(img, cx,cy, mRBx,mRBy, pOutline) end   -- 右|下
+        if b_ ~= l_ then line(img, cx,cy, mBLx,mBLy, pOutline) end   -- 下|左
+        if l_ ~= t_ then line(img, cx,cy, mLTx,mLTy, pOutline) end   -- 左|上
       end
       if o.dots then
         local function dot(px,py) fillRect(img, px-dotR, py-dotR, px+dotR, py+dotR, pCorner) end
@@ -378,11 +373,17 @@ function DualGridGuides_Run(plugin)
   local dlg = Dialog{ title = "双网格参考线" }
   local function setVis(ids, v) for _, id in ipairs(ids) do pcall(function() dlg:modify{ id=id, visible=v } end) end end
   local function relayout()
-    -- 记住当前左上角:切换类型会改变高度,Aseprite 默认会重新居中→窗口"跳到顶部",这里钉住
+    -- 切换类型会改变高度;保持对话框【中心点不变】→ 视觉上重新居中,不会跳到屏幕顶部
     local ok, b = pcall(function() return dlg.bounds end)
     local isT = string.find(dlg.data.type, "模板") ~= nil
     setVis(guideIds, not isT); setVis(tmplIds, isT)
-    if ok and b then pcall(function() dlg.bounds = Rectangle(b.x, b.y, dlg.bounds.width, dlg.bounds.height) end) end
+    if ok and b and b.width > 0 then
+      pcall(function()
+        local nb = dlg.bounds
+        local ccx, ccy = b.x + b.width/2, b.y + b.height/2
+        dlg.bounds = Rectangle(math.floor(ccx - nb.width/2), math.floor(ccy - nb.height/2), nb.width, nb.height)
+      end)
+    end
   end
 
   dlg:combobox{ id="type", label="类型", option=pick(s,"type",TYPES[1]), options=TYPES, onchange=relayout }
@@ -418,7 +419,7 @@ function DualGridGuides_Run(plugin)
     options={ "正方形 (单格 NxN)", "等距菱形 (单格 2:1, 如 64x32)" } }
   dlg:check{ id="dots",  text="标记每格的实心角",     selected=pick(s,"dots",true) }
   dlg:newrow()
-  dlg:check{ id="round", text="圆润连接轮廓",         selected=pick(s,"round",true) }
+  dlg:check{ id="round", text="瓦片边界线 (dual-grid)", selected=pick(s,"round",true) }
   dlg:newrow()
   dlg:check{ id="tint",  text="实角区域底色(半透明)", selected=pick(s,"tint",true) }
   dlg:separator{ id="sepLook2", text="颜色 (模板)" }
