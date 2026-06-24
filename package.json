@@ -2,7 +2,7 @@
   "name": "dualgrid-guides",
   "displayName": "Dual-Grid Tile Guides",
   "description": "一键生成双网格瓦片(dual-grid)参考辅助线与基础线,支持正交方形 / 等距菱形网格。",
-  "version": "1.11.0",
+  "version": "1.13.0",
   "author": {
     "name": "ZeroTian",
     "url": "https://github.com/ZeroTian"

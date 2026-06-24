@@ -6,6 +6,9 @@ _test_*.png
 _zoom_*.png
 *.tmp
 
+# OMC / 工具状态
+.omc/
+
 # 系统
 .DS_Store
 Thumbs.db
