@@ -273,16 +273,13 @@ local function genTemplate(img, spr, o, pGrid, pCorner, pOutline, pTint)
   end
 end
 
--- 等距瓦片「圆润连接」参考(逆向 references/ref.png 整体参考线 + ref2.png 实际走线):
---   一张图叠四套参考(都用等距 2:1 菱形格点阵 V(p,q)=ox+(p-q)hw, oy+(p+q)hh):
---   ①「车道」格纹 —— 沿两条对角、每 1/4 格一条平行线,颜色循环 暗红(主网格)/蓝/白/绿(像参考的彩色平行带)
---   ② 主网格暗红描一遍 + 顶点亮红实心点
---   ③ 每格「构造圆」—— 内切等距圆:全部格画红虚线圆(每格=一个圆),"地"格再叠青实线圆
---   ④「实际走线」洋红轮廓 —— 取"地"格圆 ∪ 相邻外公切线胶囊 的并集边界 = 平滑圆润海岸线
---   ⑤ 青色凹角内弧 —— 在并集的凹角处倒角(参考里青色小弧)
--- 颜色为还原参考而内置固定色板;轮廓色用 pOutline(UI「圆润轮廓」,默认洋红)。
+-- 等距瓦片模板 = 正方形 16 格 dual-grid 模板【旋转成菱形】(等距 2:1)。
+-- 思路:正方形每格的画法(实角填充 / 圆润转角 / 实角点 / 格线)统一走一个
+--   「局部 (u,v)→等距屏幕」映射 P;4×4 格无缝铺成大菱形 —— 即把方形模板压成等距,
+--   线条仍清晰(圆弧按等距采样成折线,而非旋转栅格糊成虚线)。
+-- 角语义:方形 tl/tr/bl/br  ↦  菱形 上/右/左/下(映射自动旋转,直接复用 TMD_CELL)。
 
--- 实心椭圆点/圆盘(用于顶点点)
+-- 实心椭圆点/圆盘(实角点)
 local function diskFill(img, cx, cy, rx, ry, pv)
   for yy = -math.ceil(ry), math.ceil(ry) do
     local t = 1 - (yy / ry) ^ 2
@@ -293,204 +290,78 @@ local function diskFill(img, cx, cy, rx, ry, pv)
   end
 end
 
--- 虚线等距椭圆(构造圆):dash<=0 为实线
-local function ellipseDash(img, cx, cy, rx, ry, pv, dash)
-  local steps = math.max(math.ceil(math.max(rx, ry) * 2 * math.pi), 16)
-  local px, py; local i = 0
-  for k = 0, steps do
-    local a = 2 * math.pi * k / steps
-    local x, y = cx + rx * math.cos(a), cy + ry * math.sin(a)
-    if px then
-      if not dash or dash <= 0 or (i % (dash * 2)) < dash then line(img, px, py, x, y, pv) end
-      i = i + 1
-    end
-    px, py = x, y
-  end
-end
-
--- 示意「地」形(通透铺开,贴 ref.png):几个孤立圆 + 三对相邻格(演示"圆润切线连接"),不糊成一坨
-local function isoBlobSet(cx, cy)
-  local rel = {
-    { 0, -2 }, { 1, -2 },   -- 一对(切线连接)
-    { -2, -1 },             -- 孤立
-    { -2, 1 }, { -2, 2 },   -- 一对
-    { 0, 0 }, { 1, 0 },     -- 一对
-    { 2, -1 },              -- 孤立
-    { -1, 2 },              -- 孤立
-    { 2, 2 },               -- 孤立
-  }
-  local set = {}
-  for _, p in ipairs(rel) do set[(cx + p[1]) .. "," .. (cy + p[2])] = true end
-  return set
-end
-
 local function genTemplateIso(img, spr, o, pGrid, pCorner, pOutline, pTint)
   local tw, th = o.tileW, o.tileH
   local hw, hh = tw / 2, th / 2
   local W, H = spr.width, spr.height
 
-  -- 固定参考色板
-  local cGrid = toPixel(spr, Color{ r = 152, g = 22, b = 22 })    -- 暗红主网格(对齐参考红色档位~156)
-  local cDot  = toPixel(spr, Color{ r = 252, g = 20, b = 20 })    -- 亮红顶点点 / 构造圆
-  local cBlu  = toPixel(spr, Color{ r = 60,  g = 132, b = 252 })
-  local cGrn  = toPixel(spr, Color{ r = 14,  g = 150, b = 14 })
-  local cWht  = toPixel(spr, Color{ r = 205, g = 205, b = 205 })
-  local cCyan = toPixel(spr, Color{ r = 60,  g = 210, b = 210 })  -- 青圆 / 凹角内弧
-  local cTint = toPixel(spr, Color{ r = 18,  g = 34,  b = 52 })   -- 内部底色(深蓝)
-  local cOut  = pOutline                                          -- 洋红轮廓(实际走线)
-  local LANE  = { cGrid, cBlu, cWht, cGrn }                       -- 车道循环色(idx%4)
-
-  -- 居中铺一片菱形点阵;G 自适应画布、留 ~2 格边距防溢出(Image #5 那种裁切就是 G 没留边)
-  local G = math.max(3, math.min(6, math.floor(math.min((W - 2 * tw) / tw, (H - 2 * th) / th))))
+  -- 4×4 菱形无缝铺成大菱形,整体居中(offX/offY 微调)
   local ox = math.floor(W / 2) + (o.offX or 0)
-  local oy = math.floor(H / 2 - G * hh) + (o.offY or 0)
-  local function V(p, q) return ox + (p - q) * hw, oy + (p + q) * hh end       -- 菱形顶点
-  local function Cc(p, q) return ox + (p - q) * hw, oy + (p + q + 1) * hh end  -- 格(p,q)中心
-  local ccx, ccy = math.floor(G / 2), math.floor(G / 2)
-  local land = isoBlobSet(ccx, ccy)
-  do  -- 裁掉网格外的格,防止圆/连接画到画布外
-    local pr = {}
-    for key in pairs(land) do
-      local p, q = key:match("(-?%d+),(-?%d+)"); p = tonumber(p); q = tonumber(q)
-      if p >= 0 and p < G and q >= 0 and q < G then pr[key] = true end
-    end
-    land = pr
-  end
-  local function isLand(p, q) return land[p .. "," .. q] == true end
+  local oy = math.floor(H / 2 - 4 * hh) + (o.offY or 0)
+  local function P(s, t) return ox + (s - t) * hw, oy + (s + t) * hh end   -- 全局格点(s,t)→屏幕
+  local inset = 0.20
+  local dotR  = math.max(1.5, math.min(hw, hh) * 0.18)
 
-  -- ① 车道格纹:每 1/4 格一条平行线(两个对角方向),颜色按 idx%4
-  for q4 = 0, G * 4 do
-    local q = q4 / 4; local x0, y0 = V(0, q); local x1, y1 = V(G, q)
-    line(img, x0, y0, x1, y1, LANE[(q4 % 4) + 1])
-  end
-  for p4 = 0, G * 4 do
-    local p = p4 / 4; local x0, y0 = V(p, 0); local x1, y1 = V(p, G)
-    line(img, x0, y0, x1, y1, LANE[(p4 % 4) + 1])
-  end
-
-  -- ② 主网格暗红再描一遍 + 顶点亮红实心点
-  for q = 0, G do local x0, y0 = V(0, q); local x1, y1 = V(G, q); line(img, x0, y0, x1, y1, cGrid) end
-  for p = 0, G do local x0, y0 = V(p, 0); local x1, y1 = V(p, G); line(img, x0, y0, x1, y1, cGrid) end
-  local dotR = math.max(1, hh * 0.18)
-  for p = 0, G do for q = 0, G do local x, y = V(p, q); diskFill(img, x, y, dotR, dotR * 0.7, cDot) end end
-
-  local rx, ry = hw, hh                              -- 内切等距圆 = 半菱形(相邻略重叠→并集平滑)
-
-  -- ③ 构造圆:只在"地"格画实线圆(红/青按格点奇偶交替,像 ref.png);不再每格都画 → 保持通透。开关 = o.dots
-  if o.dots then
-    for key in pairs(land) do
-      local p, q = key:match("(-?%d+),(-?%d+)"); p = tonumber(p); q = tonumber(q)
-      local x, y = Cc(p, q)
-      ellipseDash(img, x, y, rx, ry, ((p + q) % 2 == 0) and cDot or cCyan, 0)
+  -- uv 折线圆弧:格(col,row)局部,圆心(uc,vc)、半径 rad(uv)、角 a0..a1°,映射到等距后连线(清晰)
+  local function arcUV(col, row, uc, vc, rad, a0, a1, pv)
+    local steps = math.max(10, math.ceil(rad * math.max(tw, th)))
+    local px, py
+    for i = 0, steps do
+      local a = math.rad(a0 + (a1 - a0) * i / steps)
+      local x, y = P(col + uc + rad * math.cos(a), row + vc + rad * math.sin(a))
+      if px then line(img, px, py, x, y, pv) end
+      px, py = x, y
     end
   end
-
-  if not o.round then return end   -- 不勾"圆润边界" = 不画连接线
-
-  local cells = {}
-  for key in pairs(land) do
-    local pp, qq = key:match("(-?%d+),(-?%d+)"); cells[#cells + 1] = { tonumber(pp), tonumber(qq) }
+  local function lineUV(col, row, u0, v0, u1, v1, pv)
+    local x0, y0 = P(col + u0, row + v0); local x1, y1 = P(col + u1, row + v1); line(img, x0, y0, x1, y1, pv)
+  end
+  local function fillUV(col, row, u0, v0, u1, v1, u2, v2, u3, v3, pv)
+    local ax, ay = P(col + u0, row + v0); local bx, by = P(col + u1, row + v1)
+    local cx, cy = P(col + u2, row + v2); local dx, dy = P(col + u3, row + v3)
+    fillConvexQuad(img, ax, ay, bx, by, cx, cy, dx, dy, pv)
+  end
+  local function dotUV(col, row, u, v, pv)
+    local x, y = P(col + u, row + v); diskFill(img, x, y, dotR, dotR * 0.7, pv)
   end
 
-  -- ④「圆润连接」(ref.png 风格,默认):相邻"地"格之间画两条外公切线段(圆到圆那一段),
-  --    不填充、不糊成一坨 → 圆各自清晰 + 细切线连成胶囊,网格全程可见,正是 ref.png 的通透画法。
-  if (o.isoStyle or "ref") ~= "blob" then
-    for _, c in ipairs(cells) do
-      local p, q = c[1], c[2]; local x1, y1 = Cc(p, q)
-      for _, d in ipairs({ { 1, 0 }, { 0, 1 } }) do
-        if isLand(p + d[1], q + d[2]) then
-          local x2, y2 = Cc(p + d[1], q + d[2])
-          local dx, dy = x2 - x1, y2 - y1; local L = math.sqrt(dx * dx + dy * dy)
-          local ux, uy = -dy / L, dx / L
-          local rp = 1 / math.sqrt((ux / rx) ^ 2 + (uy / ry) ^ 2)
-          line(img, x1 + rp * ux, y1 + rp * uy, x2 + rp * ux, y2 + rp * uy, cOut)
-          line(img, x1 - rp * ux, y1 - rp * uy, x2 - rp * ux, y2 - rp * uy, cOut)
-        end
+  for col = 0, 3 do for row = 0, 3 do
+    local cell = TMD_CELL[col][row]
+    local tl, tr, bl, br = cell.tl, cell.tr, cell.bl, cell.br
+
+    -- ① 实角底色填充(四象限;tl=uv[0..0.5]² 等),开关 = o.tint
+    if o.tint and pTint then
+      if tl then fillUV(col, row, 0,0,   0.5,0,   0.5,0.5, 0,0.5, pTint) end
+      if tr then fillUV(col, row, 0.5,0, 1,0,     1,0.5,   0.5,0.5, pTint) end
+      if bl then fillUV(col, row, 0,0.5, 0.5,0.5, 0.5,1,   0,1, pTint) end
+      if br then fillUV(col, row, 0.5,0.5, 1,0.5, 1,1,     0.5,1, pTint) end
+    end
+
+    -- ② 圆润转角 / 直线海岸(同正方形 cellRounded 逻辑,uv 版),开关 = o.round
+    if o.round then
+      if (tl ~= tr) and (tl ~= bl) then arcUV(col, row, 0, 0, 0.5,   0,  90, pOutline) end
+      if (tr ~= tl) and (tr ~= br) then arcUV(col, row, 1, 0, 0.5,  90, 180, pOutline) end
+      if (br ~= tr) and (br ~= bl) then arcUV(col, row, 1, 1, 0.5, 180, 270, pOutline) end
+      if (bl ~= br) and (bl ~= tl) then arcUV(col, row, 0, 1, 0.5, 270, 360, pOutline) end
+      local n = (tl and 1 or 0) + (tr and 1 or 0) + (bl and 1 or 0) + (br and 1 or 0)
+      if n == 2 then
+        if (tl and tr) or (bl and br) then lineUV(col, row, 0,0.5, 1,0.5, pOutline)
+        elseif (tl and bl) or (tr and br) then lineUV(col, row, 0.5,0, 0.5,1, pOutline) end
       end
     end
-    return
-  end
 
-  -- ④ 构造并集 MASK(blob 风格 = ref2.png):地格内切椭圆 ∪ 相邻外公切线胶囊 ∪ 2×2 核心四边形
-  local cells = {}
-  for key in pairs(land) do
-    local p, q = key:match("(-?%d+),(-?%d+)"); cells[#cells + 1] = { tonumber(p), tonumber(q) }
-  end
-  local mask = {}
-  local function setm(x, y)
-    x = math.floor(x + 0.5); y = math.floor(y + 0.5)
-    if x >= 0 and x < W and y >= 0 and y < H then mask[y * W + x] = true end
-  end
-  local function fillQuadMask(x1, y1, x2, y2, x3, y3, x4, y4)
-    local minx = math.floor(math.min(x1, x2, x3, x4)); local maxx = math.ceil(math.max(x1, x2, x3, x4))
-    local miny = math.floor(math.min(y1, y2, y3, y4)); local maxy = math.ceil(math.max(y1, y2, y3, y4))
-    local function side(ax, ay, bx, by, px, py) return (bx - ax) * (py - ay) - (by - ay) * (px - ax) end
-    for py = miny, maxy do for px = minx, maxx do
-      local s1 = side(x1, y1, x2, y2, px, py); local s2 = side(x2, y2, x3, y3, px, py)
-      local s3 = side(x3, y3, x4, y4, px, py); local s4 = side(x4, y4, x1, y1, px, py)
-      if (s1 >= 0 and s2 >= 0 and s3 >= 0 and s4 >= 0) or (s1 <= 0 and s2 <= 0 and s3 <= 0 and s4 <= 0) then setm(px, py) end
-    end end
-  end
-  for _, c in ipairs(cells) do                       -- 实心椭圆
-    local cxp, cyp = Cc(c[1], c[2])
-    for yy = -math.ceil(ry), math.ceil(ry) do
-      local t = 1 - (yy / ry) ^ 2
-      if t >= 0 then
-        local half = rx * math.sqrt(t)
-        for xx = -math.ceil(half), math.ceil(half) do setm(cxp + xx, cyp + yy) end
-      end
+    -- ③ 实角点,开关 = o.dots
+    if o.dots then
+      if tl then dotUV(col, row, inset,   inset,   pCorner) end
+      if tr then dotUV(col, row, 1-inset, inset,   pCorner) end
+      if bl then dotUV(col, row, inset,   1-inset, pCorner) end
+      if br then dotUV(col, row, 1-inset, 1-inset, pCorner) end
     end
-  end
-  for _, c in ipairs(cells) do                       -- 相邻胶囊(只朝 右/下,避免重复)
-    local p, q = c[1], c[2]; local x1, y1 = Cc(p, q)
-    for _, d in ipairs({ { 1, 0 }, { 0, 1 } }) do
-      if isLand(p + d[1], q + d[2]) then
-        local x2, y2 = Cc(p + d[1], q + d[2])
-        local dx, dy = x2 - x1, y2 - y1; local L = math.sqrt(dx * dx + dy * dy)
-        local ux, uy = -dy / L, dx / L
-        local rp = 1 / math.sqrt((ux / rx) ^ 2 + (uy / ry) ^ 2)
-        fillQuadMask(x1 + rp*ux, y1 + rp*uy, x2 + rp*ux, y2 + rp*uy, x2 - rp*ux, y2 - rp*uy, x1 - rp*ux, y1 - rp*uy)
-      end
-    end
-  end
-  for _, c in ipairs(cells) do                       -- 2×2 全是"地"→ 填四圆心四边形补心
-    local p, q = c[1], c[2]
-    if isLand(p+1, q) and isLand(p, q+1) and isLand(p+1, q+1) then
-      local ax, ay = Cc(p, q); local bx, by = Cc(p+1, q)
-      local cx2, cy2 = Cc(p+1, q+1); local dx2, dy2 = Cc(p, q+1)
-      fillQuadMask(ax, ay, bx, by, cx2, cy2, dx2, dy2)
-    end
-  end
 
-  -- ⑤ 内部底色(可选 tint)
-  if o.tint then
-    for key in pairs(mask) do plot(img, key % W, math.floor(key / W), cTint) end
-  end
-
-  -- ⑥ 青色凹角内弧:顶点(p,q)周围 4 格恰 3 格是"地"→ 在空格那侧画小内弧倒角
-  for p = 0, G do for q = 0, G do
-    local around = { { p-1, q-1 }, { p, q-1 }, { p-1, q }, { p, q } }
-    local fl = {}; local cnt = 0; local emptyIdx
-    for i, a in ipairs(around) do fl[i] = isLand(a[1], a[2]); if fl[i] then cnt = cnt + 1 else emptyIdx = i end end
-    if cnt == 3 then
-      local ex, ey = Cc(around[emptyIdx][1], around[emptyIdx][2])
-      local vx, vy = V(p, q)
-      local ang = math.deg(math.atan(ey - vy, ex - vx))
-      earc(img, vx, vy, hw * 0.5, hh * 0.5, ang - 70, ang + 70, cCyan)
-    end
+    -- ④ 菱形格线(四边)
+    lineUV(col, row, 0,0, 1,0, pGrid); lineUV(col, row, 1,0, 1,1, pGrid)
+    lineUV(col, row, 1,1, 0,1, pGrid); lineUV(col, row, 0,1, 0,0, pGrid)
   end end
-
-  -- ⑦「实际走线」洋红并集轮廓:mask 边界像素,压最上层(2px 加粗,繁忙参考里也醒目)
-  for key in pairs(mask) do
-    local x = key % W; local y = math.floor(key / W)
-    local up = (y > 0) and mask[(y - 1) * W + x]
-    local dn = (y < H - 1) and mask[(y + 1) * W + x]
-    local lf = (x > 0) and mask[y * W + (x - 1)]
-    local rt = (x < W - 1) and mask[y * W + (x + 1)]
-    if not (up and dn and lf and rt) then
-      plot(img, x, y, cOut); plot(img, x + 1, y, cOut); plot(img, x, y + 1, cOut)
-    end
-  end
 end
 
 ----------------------------------------------------------------------
@@ -575,7 +446,7 @@ function DualGridGuides_Run(plugin)
   local TYPES = { "正交网格 (Orthogonal)", "等距网格 (铺满画布)", "TileMapDual 瓦片模板" }
   local guideIds = { "dualGrid","dash","centerCross","diagonals","cornerArcs","midTicks",
                      "sepLines","sepLook1","mainColor","dualColor","detailColor" }
-  local tmplIds  = { "shape","isoStyle","dots","round","tint","sepTmpl","sepLook2","gridColor","cornerColor","outlineColor" }
+  local tmplIds  = { "shape","dots","round","tint","sepTmpl","sepLook2","gridColor","cornerColor","outlineColor" }
 
   local dlg = Dialog{ title = "双网格参考线" }
   local built = false   -- 弹窗显示后才置 true;build 阶段不要动 bounds(那时 bounds 是空的会把窗推到左上角)
@@ -624,11 +495,9 @@ function DualGridGuides_Run(plugin)
   dlg:separator{ id="sepTmpl", text="TileMapDual 模板" }
   dlg:combobox{ id="shape", label="瓦片形状", option=pick(s,"shape","正方形 (单格 NxN)"),
     options={ "正方形 (单格 NxN)", "等距菱形 (单格 2:1, 如 64x32)" } }
-  dlg:combobox{ id="isoStyle", label="等距画法", option=pick(s,"isoStyle","通透 (ref.png)"),
-    options={ "通透 (ref.png)", "连片 blob (ref2.png)" } }
   dlg:check{ id="dots",  text="标记每格的实心角",     selected=pick(s,"dots",true) }
   dlg:newrow()
-  dlg:check{ id="round", text="圆润边界 (圆弧,视频那种)", selected=pick(s,"round",true) }
+  dlg:check{ id="round", text="圆润边界", selected=pick(s,"round",true) }
   dlg:newrow()
   dlg:check{ id="tint",  text="实角/地块底色填充", selected=pick(s,"tint",false) }
   dlg:separator{ id="sepLook2", text="颜色 (模板)" }
@@ -656,7 +525,7 @@ function DualGridGuides_Run(plugin)
     dualGrid=d.dualGrid, dash=d.dash, centerCross=d.centerCross, diagonals=d.diagonals,
     cornerArcs=d.cornerArcs, midTicks=d.midTicks,
     mainColor=color2arr(d.mainColor), dualColor=color2arr(d.dualColor), detailColor=color2arr(d.detailColor),
-    shape=d.shape, isoStyle=d.isoStyle, dots=d.dots, round=d.round, tint=d.tint,
+    shape=d.shape, dots=d.dots, round=d.round, tint=d.tint,
     gridColor=color2arr(d.gridColor), cornerColor=color2arr(d.cornerColor), outlineColor=color2arr(d.outlineColor),
     opacity=d.opacity,
   }
@@ -665,7 +534,6 @@ function DualGridGuides_Run(plugin)
     DualGridTemplate_Generate{
       tileW=tw, tileH=th, offX=d.offX, offY=d.offY, layerPos=layerPos,
       shape = string.find(d.shape, "等距") and "iso" or "square",
-      isoStyle = string.find(d.isoStyle or "", "blob") and "blob" or "ref",
       dots=d.dots, round=d.round, tint=d.tint,
       gridColor=d.gridColor, cornerColor=d.cornerColor, outlineColor=d.outlineColor, opacity=d.opacity,
     }
